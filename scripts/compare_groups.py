@@ -495,15 +495,18 @@ def gist(comment):
 
 def taught(dirs):
     """The comments of the course material, never the group's own: each one's
-    gist, and all of them in a row (a group may break the lines elsewhere)."""
-    out = []
+    gist, all of them in a row (a group may break the lines elsewhere), and their
+    comment_blocks in order, cut as a group's are."""
+    out, blocks = [], []
     for d in dirs:
         for root, sub, files in os.walk(d):
             sub[:] = [s for s in sub if not s.endswith(SOLVED)]
             for f in files:
                 if f.endswith(tuple(s for l in LANGS for s in l["suffixes"])) and "node_modules" not in root:
-                    out += (gist(c) for _, c in comments(open(os.path.join(root, f), errors="replace").read().splitlines()))
-    return {"gists": frozenset(out), "text": " ".join(out)}
+                    lines = open(os.path.join(root, f), errors="replace").read().splitlines()
+                    out += (gist(c) for _, c in comments(lines))
+                    blocks += (g for _, _, g in comment_blocks(lines))
+    return {"gists": frozenset(out), "text": " ".join(out), "blocks": blocks}
 
 
 def anchored(lines, known={"gists": ()}):
@@ -672,7 +675,7 @@ def short(text, n=20, more=" …"):
 # material it isn't in; `sign` and `ask` say a match with another group (b).
 TEXTS = [
     {"id": "comment", "noun": "comment", "run": COPIED, "units": comment_units,
-     "course": lambda peers, known: known["gists"],
+     "course": lambda peers, known: known["blocks"],
      "said": lambda m: f"'{m['text']}' at {m['path']}:{m['at']}", "nowhere": "no course material",
      "sign": lambda b, m, other: {"path": m["path"], "start": m["at"], "end": m.get("end", m["at"]),
                                   "note": f"the same comment, {m['how']}, as {b}'s",
