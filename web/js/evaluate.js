@@ -8,6 +8,7 @@ import { gh, ghRaw } from "./github.js";
 import { ctx } from "./state.js";
 import * as E from "./evaldata.js";
 import { loadPdf, showQuote } from "./pdfquote.js";
+import { kept, drop } from "./store.js";
 
 const st = { io: null, asg: null, a: null, group: null, tab: "tasks", touched: null, pdf: {}, code: {}, frame: null, debugAI: false };
 
@@ -45,7 +46,7 @@ export async function openEvaluate() {
   $("evalApp").hidden = !ctx.token;
   if (!ctx.token) return;
   if (st.io) return;   // already loaded; the view keeps its state
-  st.io = E.githubIO(gh, ctx.token, ctx.org);
+  st.io = E.githubIO(gh, ctx.token, ctx.org, E.EVAL_REPO, kept);
   setStatus("evalStatus", "Reading the evaluation repository…");
   try {
     const names = await E.listAssignments(st.io);
@@ -59,7 +60,7 @@ export async function openEvaluate() {
     $("evalTabs").replaceChildren(...TABS.map((t) => h("button", {
       type: "button", role: "tab", onclick: () => go(t.id),
     }, t.label)));
-    $("evalReload").onclick = () => loadProject(E.claimScope(st.asg), st.asg);
+    $("evalReload").onclick = () => loadProject(E.claimScope(st.asg), st.asg, { reload: true });
     debugToggle();
     await loadProject(projects[0]);
   } catch (e) {
@@ -93,8 +94,10 @@ function debugToggle() {
 const leaveOk = () => !(st.touched && dirty()) || confirm("You have unsaved changes for this group. Leave them?");
 
 // Every part of a project, loaded together: claims cover them all.
-async function loadProject(scope, part) {
+// `fresh`: ask GitHub again for what this browser keeps (the students' answers).
+async function loadProject(scope, part, { reload = false } = {}) {
   if (!leaveOk()) { $("evalAsg").value = E.claimScope(st.asg); return; }
+  st.io.refresh();
   setStatus("evalStatus", `Loading ${scope}…`);
   $("evalAsg").value = scope;
   const names = st.names.filter((n) => E.claimScope(n) === scope);
@@ -115,7 +118,7 @@ async function loadProject(scope, part) {
       parts[n] = a;
       if (live && n === part) { st.asg = n; st.a = a; st.touched = fresh(); }
     },
-    onGroup: async (a, g) => { if (live) redraw(); await loadStudents(a, g); if (live) redraw(); },
+    onGroup: async (a, g) => { if (live) redraw(); await loadStudents(a, g, reload); if (live) redraw(); },
   })));
   clearTimeout(drawing);
   st.parts = Object.fromEntries(names.map((n, i) => [n, loaded[i]]));
@@ -147,12 +150,15 @@ function partSwitch() {
     onclick: () => selectPart(n) && scrollTo(0, 0) }, partLabel(n))));
 }
 
-async function loadStudents(a, name) {
+// Kept in this browser until Reload: repositories lock at the hard deadline, so answers rarely change.
+async function loadStudents(a, name, reload = false) {
   const g = a.groups[name];
-  const repo = g.data.repo;
+  const repo = g.data.repo, key = `issues:${ctx.org}/${repo}`;
   g.students = null;
   try {
-    const issues = await gh(ctx.token, "GET", `/repos/${ctx.org}/${repo}/issues?labels=${E.LABEL}&state=all&per_page=100`);
+    if (reload) await drop(key);
+    const issues = await kept(key, () => gh(ctx.token, "GET", `/repos/${ctx.org}/${repo}/issues?labels=${E.LABEL}&state=all&per_page=100`)
+      .then((xs) => xs.map(({ title, created_at, html_url, user, body, pull_request }) => ({ title, created_at, html_url, user: { login: user?.login }, body, pull_request }))));
     const mine = issues.filter((i) => !i.pull_request && (i.title || "").includes(a.name))
       .sort((x, y) => y.created_at.localeCompare(x.created_at));
     if (mine.length) g.students = { url: mine[0].html_url, by: mine[0].user?.login, at: mine[0].created_at,
@@ -556,7 +562,8 @@ function reportCard(g, read) {
 
 function reportBytes(d) {
   const key = `${d.repo}@${d.commit}:${d.report.path}`;
-  st.pdf[key] ||= ghRaw(ctx.token, `/repos/${ctx.org}/${d.repo}/contents/${encodeURI(d.report.path)}?ref=${d.commit}`);
+  st.pdf[key] ||= keptIf(d.commit, `pdf:${key}`, () => ghRaw(ctx.token, `/repos/${ctx.org}/${d.repo}/contents/${encodeURI(d.report.path)}?ref=${d.commit}`))
+    .then((b) => b.slice(0));   // a copy: pdf.js takes the one it's given
   return st.pdf[key];
 }
 function reportDoc(d) {
@@ -765,17 +772,20 @@ function verdictButtons(current, choose) {
 // diff against the code handed out (the checklist's `base`), so what the group
 // wrote stands out from what they were given.
 const decode = (b64) => new TextDecoder().decode(Uint8Array.from(atob(b64.replace(/\s/g, "")), (c) => c.charCodeAt(0)));
+// At a commit (a sha), nothing changes: kept in this browser (store.js).
+const fixed = (ref) => /^[0-9a-f]{40}$/.test(ref || "");
+const keptIf = (ref, key, make) => fixed(ref) ? kept(`${ctx.org}/${key}`, make) : make();
 function fileAt(repo, ref, path) {
   const key = `${repo}@${ref}:${path}`;
-  st.code[key] ||= gh(ctx.token, "GET", `/repos/${ctx.org}/${repo}/contents/${encodeURI(path)}${ref ? `?ref=${ref}` : ""}`)
-    .then((f) => decode(f.content), (e) => { if (e.status === 404) return null; throw e; });
+  st.code[key] ||= keptIf(ref, key, () => gh(ctx.token, "GET", `/repos/${ctx.org}/${repo}/contents/${encodeURI(path)}${ref ? `?ref=${ref}` : ""}`)
+    .then((f) => decode(f.content), (e) => { if (e.status === 404) return null; throw e; }));
   return st.code[key];
 }
 // Every file of a repository at a commit, path -> blob sha.
 function treeOf(repo, ref) {
   const key = `tree:${repo}@${ref}`;
-  st.code[key] ||= gh(ctx.token, "GET", `/repos/${ctx.org}/${repo}/git/trees/${ref}?recursive=1`)
-    .then((t) => new Map(t.tree.filter((x) => x.type === "blob").map((x) => [x.path, x.sha])));
+  st.code[key] ||= keptIf(ref, key, () => gh(ctx.token, "GET", `/repos/${ctx.org}/${repo}/git/trees/${ref}?recursive=1`)
+    .then((t) => t.tree.filter((x) => x.type === "blob").map((x) => [x.path, x.sha]))).then((xs) => new Map(xs));
   return st.code[key];
 }
 // What the group started from, as the checklist's `base` says, in order: a
