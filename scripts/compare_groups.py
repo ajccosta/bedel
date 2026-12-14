@@ -27,8 +27,9 @@ contents are not already in its graded commit of the part before (a part's
 repository carries the earlier parts on). So two groups that matched in part 1
 are not counted again in every later part.
 
-Before comparing, each part's report sentences go to PEERS/out/<part>/reports.json
-and the course's to PEERS/out/course.json; --reports does only that.
+Before comparing, each part's report sentences go to PEERS/out/<part>/reports.json,
+its markdown's to PEERS/out/<part>/markdown.json and the course's to
+PEERS/out/course.json; --reports does only that.
 
 --write reads the comparison back and gives each group in the evaluation
 repository the closeness of its code to the others' (`ai.usage.peers`): the
@@ -47,8 +48,10 @@ common is how an AI tool words things: told as a hint. Text from the
 course material (base/, --handout, EVALROOT/statements/, and the PDFs groups keep
 in their repositories that --course-pdf names or COMMON groups hold the same)
 doesn't count.
-`ai.usage.reference` is the same against the AI solutions. `ai.usage.markdown`
-is heavy AI use when they committed markdown files of their own (see MARKDOWN).
+`ai.usage.reference` is the same against the AI solutions. Markdown the groups
+wrote (READMEs, notes) is compared the same way, sentence by sentence (see
+TEXTS), and `ai.usage.markdown` says how it is written: the marks AI tools
+leave in markdown, file by file, each with its lines (see MD_TELLS).
 Each part's undelivered.json lists the groups whose repository has no commit,
 which the page shows as not delivered. --only writes just the groups whose
 names start with GROUP.
@@ -109,10 +112,32 @@ SHOWN, KEPT = 4, 40
 SOLVED = "-solved"
 # Never anyone's own code.
 SKIP = ("node_modules/", "/target/", "/dist/", ".min.js", "/vendor/")
-# Markdown files a group wrote themselves are a heavy sign of AI (`ai.usage.markdown`):
-# AI tools leave notes, plans and summaries in .md. Not those the course handed out,
-# those as in COMMON groups' repositories, nor those a tool generates (MADE).
-MARKDOWN, MADE = (".md", ".markdown"), ("HELP.md",)
+# A group's own markdown (`ai.usage.markdown`): not what the course handed out, what
+# COMMON groups' repositories have as is, nor what a tool generates (MADE); only what is
+# new in the part, and with MD_MIN words of prose or more. Having one is normal (GitHub
+# makes a README); how it is written is what may point at an AI tool (MD_TELLS).
+MARKDOWN, MADE, MD_MIN = (".md", ".markdown"), ("HELP.md",), 40
+# Files only an AI agent's user keeps: instructions for the agent.
+AGENT_FILES = ("claude.md", "agents.md", "gemini.md", "copilot-instructions.md")
+# How AI tools write markdown: a new mark is one entry. `re` is matched line by line,
+# outside code blocks unless `fenced`; the mark counts from `min` lines on (`name`: the file's name).
+MD_TELLS = [
+    {"label": "named like the notes AI agents keep", "name": r"plan|summary|roadmap|implementation|progress|todo"},
+    {"label": "a diagram drawn with box characters", "re": r"[├└┌┐┘┬┴┼]──|──+\s*[>▶►]|[─]{2,}>", "fenced": True, "min": 1},
+    {"label": "emoji in headings or lists", "re": "^\\s*(#+|[-*+]|\\d+[.)])\\s.*[\U0001F300-\U0001FAFF\u2600-\u27BF]", "min": 1},
+    {"label": "list items that open with a bold label", "re": r"^\s*([-*+]|\d+[.)])\s+\*\*[^*]+(\*\*\s*[:—–-]|:\*\*)", "min": 3},
+    {"label": "stock section headings", "min": 3, "re": r"(?i)^#{1,4}\s+\W*\s*(\d+[.)]\s*)?(overview|key features|features|prerequisites|requirements|getting started|quick ?start|"
+     r"project structure|repository structure|tech(nology)? stack|architecture( overview)?|troubleshooting|next steps|conclusion|summary|"
+     r"table of contents|key (design )?decisions|implementation details|how it works|future (work|improvements)|"
+     r"visão geral|estrutura do projeto|pré-requisitos|requisitos|funcionalidades|arquitetura|conclusão|resumo|próximos passos)\s*:?\s*$"},
+    {"label": "rules (---) between sections", "re": r"^\s*(-{3,}|\*{3,}|_{3,})\s*$", "min": 2},
+    {"label": "bold all through", "re": r"\*\*[^*\s][^*]*\*\*", "min": 8},
+    {"label": "em dashes", "re": r"\S\s?—\s?\S", "min": 3},
+    {"label": "words AI tools favour", "min": 3, "re": r"(?i)\b(seamless(ly)?|leverag(e|es|ed|ing)|robust|comprehensive|ensur(e|es|ing)|intentionally|delve|"
+     r"streamlin(e|ed|es)|utiliz(e|es|ed|ing)|ecosystem|focusing on|facilitat\w+|showcas\w+|crucial|essential|effectively|enhanc\w+|"
+     r"key takeaways|in summary|under the hood|out of the box|this (document|repository|project|readme) (provides|contains|describes|explains))\b"},
+    {"label": "check marks and checklists", "re": r"[✅✔✓❌]|^\s*[-*]\s+\[[ xX]\]", "min": 2},
+]
 
 
 def git(repo, *args):
@@ -157,29 +182,125 @@ def handed_out(dirs):
     return out
 
 
-def markdown(repo, commit, given, common):
-    """`ai.usage.markdown` for one group's commit, or None when they wrote no markdown."""
-    mine = [p for p, b in blobs(repo, commit).items() if p.lower().endswith(MARKDOWN) and not any(s in "/" + p for s in SKIP)
-            and p.rsplit("/", 1)[-1] not in MADE and b not in given and common[b] < COMMON]
-    if not mine:
+def own_markdown(repo, commit, before, given):
+    """{path: blob} of the markdown a group wrote in a part: not in its commit of the
+    part before (`before`, blob ids), not handed out (`given`), not made by a tool."""
+    return {p: b for p, b in blobs(repo, commit).items() if p.lower().endswith(MARKDOWN) and not any(s in "/" + p for s in SKIP)
+            and p.rsplit("/", 1)[-1] not in MADE and b not in given and b not in before}
+
+
+def unmark(line):
+    """A markdown line's words: its markers, emphasis, code ticks, links and tables' bars gone."""
+    t = re.sub(r"^\s*(#+|[-*+]|\d+[.)]|>)\s+", "", line)
+    t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>|[*_`|]", " ", t)).strip()
+
+
+def md_lines(text):
+    """(line number, line, fenced) of a markdown file: fenced inside a code block."""
+    fence = False
+    for i, line in enumerate(text.splitlines(), 1):
+        if line.strip().startswith(("```", "~~~")):
+            fence = not fence
+            continue
+        yield i, line, fence
+
+
+def md_sentences(text):
+    """(line, sentence) of a markdown file's prose, SENTENCE words or more: a
+    paragraph's lines joined (a list item, heading, quote or table row is one of
+    its own), code blocks left out."""
+    paras, cur = [], None
+    for i, line, fenced in md_lines(text):
+        t = line.strip()
+        if fenced or not t or re.fullmatch(r"[|:\-\s]+", t):
+            cur = None
+            continue
+        if cur is None or re.match(r"(#+|[-*+]|\d+[.)]|>|\|)\s", t + " "):
+            paras.append(cur := [])
+        cur.append((i, unmark(t)))
+    for para in paras:
+        text, at = "", []
+        for i, x in para:
+            at.append((len(text), i))
+            text += x + " "
+        start = 0
+        for piece in re.split(r"(?<=[.!?:;])\s+(?=[A-Z0-9(])", text):
+            o = text.index(piece, start)
+            start = o + len(piece)
+            s = piece.strip()
+            if len(s.split()) >= SENTENCE and len(re.findall(r"[A-Za-z]{2,}", s)) >= SENTENCE:
+                yield max(i for k, i in at if k <= o), s
+
+
+def tells(path, text):
+    """[(MD_TELLS entry, [line, ...])] of the marks of an AI tool a markdown file has."""
+    out = []
+    lines = list(md_lines(text))
+    for t in MD_TELLS:
+        if "name" in t:
+            if re.search(t["name"], path.rsplit("/", 1)[-1], re.I):
+                out.append((t, [1]))
+            continue
+        at = [i for i, line, fenced in lines if (t.get("fenced") or not fenced) and re.search(t["re"], line)]
+        if len(at) >= t["min"]:
+            out.append((t, at))
+    return out
+
+
+def markdown(repo, commit, mine, common):
+    """`ai.usage.markdown` for one group's part: how the markdown it wrote in it
+    (`mine`, {path: blob}) is written, file by file, or None when it wrote none
+    worth judging. Copied or worded like another's is told with the comments and reports."""
+    files = []
+    for p, b in sorted(mine.items()):
+        text = subprocess.run(["git", "-C", repo, "cat-file", "blob", b], capture_output=True, check=True).stdout.decode(errors="replace")
+        words = sum(len(unmark(line).split()) for _, line, fenced in md_lines(text) if not fenced)
+        if common[b] < COMMON and words >= MD_MIN:
+            files.append((p, words, p.rsplit("/", 1)[-1].lower() in AGENT_FILES, tells(p, text)))
+    if not files:
         return None
-    n = len(mine)
-    return {"level": "heavy", "confidence": "high",
-            "summary": f"They committed {n} markdown file{'s' * (n != 1)} of their own, as AI tools leave.",
-            "reasons": [f"Markdown files in their repository, in no course material: {', '.join(sorted(mine)[:8])}"
-                        + (f" and {n - 8} more" if n > 8 else "") + "."],
-            "signs": [{"path": p, "note": "markdown file"} for p in sorted(mine)[:SHOWN]],
-            "ask": f"Who wrote {sorted(mine)[0].rsplit('/', 1)[-1]}, and with what tool?"}
+    rank = lambda agent, ts: 3 if agent or len(ts) >= 4 else 2 if len(ts) >= 2 else 1 if ts else 0
+    files.sort(key=lambda f: (-rank(f[2], f[3]), f[0]))
+    reasons, evidence, signs = [], [], []
+    for p, words, agent, ts in files:
+        if agent:
+            reasons.append(f"{p}: instructions for an AI agent ({words} words).")
+            evidence.append([{"path": p, "start": 1, "end": 1, "note": "instructions for an AI agent"}])
+        elif ts:
+            reasons.append(f"{p} ({words} words): " + "; ".join(
+                f"{t['label']}" + (f" ({len(at)}×, l. {', '.join(map(str, at[:3]))}{' …' if len(at) > 3 else ''})" if "re" in t else "")
+                for t, at in ts) + ".")
+            evidence.append([{"path": p, "start": i, "end": i, "note": t["label"]} for t, at in ts for i in at[:2]][:KEPT])
+        else:
+            reasons.append(f"{p} ({words} words): nothing in how it is written points at an AI tool.")
+            evidence.append([])
+        signs += evidence[-1][:2]
+    p, words, agent, ts = files[0]
+    level = ["none", "low", "moderate", "heavy"][rank(agent, ts)]
+    name = p.rsplit("/", 1)[-1]
+    out = {"level": level, "confidence": "high" if agent else "medium" if level in ("heavy", "moderate") else "low",
+           "summary": {"heavy": f"{name} reads as written by an AI tool" + (": instructions for one." if agent else f", with {len(ts)} of the marks they leave."),
+                       "moderate": f"{name} has some of the marks AI tools leave ({len(ts)}).",
+                       "low": f"{name} has one mark AI tools leave, which people leave too.",
+                       "none": "Their markdown is written plainly: nothing points at an AI tool."}[level],
+           "reasons": reasons, "signs": signs[:SHOWN]}
+    if any(evidence):
+        out["evidence"] = evidence
+    if level in ("heavy", "moderate"):
+        out["ask"] = f"Who wrote {name}, and with what tool?"
+    return out
 
 
 def markdown_given(evalroot, dirs):
-    """Blob ids of the markdown files in the course material (base/ and dirs)."""
-    out = set()
+    """{blob id: file} of the markdown files in the course material (base/ and dirs)."""
+    out = {}
     for d in [os.path.join(evalroot, "base"), *dirs]:
         for root, sub, files in os.walk(d):
             for f in files:
                 if f.lower().endswith(MARKDOWN):
-                    out.add(subprocess.run(["git", "hash-object", os.path.join(root, f)], capture_output=True, text=True, check=True).stdout.strip())
+                    p = os.path.join(root, f)
+                    out[subprocess.run(["git", "hash-object", p], capture_output=True, text=True, check=True).stdout.strip()] = p
     return out
 
 
@@ -482,9 +603,28 @@ def covered(text, shared):
     return len(inside), len(inside) / len(w)
 
 
+def comment_blocks(lines):
+    """(first line, last line, gist) of a file's comments, whole-line comments in a row
+    joined into one: a sentence goes on over lines, and a line of it alone is a fragment
+    that a phrase in common would cover whole. Code commented out is left out."""
+    block = None
+    for i, c in comments(lines):
+        g, whole = gist(c), lines[i - 1].strip().startswith(("/*", "*", "//"))
+        if block and whole and block[1] == i - 1 and g and not CODE.search(g):
+            block = (block[0], i, f"{block[2]} {g}".strip())
+            continue
+        if block:
+            yield block
+        block = (i, i, g) if whole and g and not CODE.search(g) else None
+        if not whole and g and not CODE.search(g):
+            yield i, i, g
+    if block:
+        yield block
+
+
 def comment_units(peers, part):
-    """The comments of a part's submissions worth comparing: COPIED words or
-    more, not code commented out."""
+    """The comments of a part's submissions worth comparing (comment_blocks):
+    COPIED words or more, not code commented out."""
     for lang in LANGS:
         f = os.path.join(peers, "out", part, lang["id"], "result.jplag")
         if not os.path.exists(f):
@@ -493,9 +633,9 @@ def comment_units(peers, part):
             for n in z.namelist():
                 if n.startswith("files/") and not n.endswith("/"):
                     g, path = n.split("/", 2)[1:]
-                    for i, c in comments(z.read(n).decode(errors="replace").splitlines()):
-                        if len((c := gist(c)).split()) >= COPIED and not CODE.search(c) and not TRIVIAL.match(c):
-                            yield {"group": g, "path": path, "at": i, "text": c, "lang": lang}
+                    for i, e, c in comment_blocks(z.read(n).decode(errors="replace").splitlines()):
+                        if len(c.split()) >= COPIED and not TRIVIAL.match(c):
+                            yield {"group": g, "path": path, "at": i, "end": e, "text": c, "lang": lang}
 
 
 def sentences(data):
@@ -514,6 +654,12 @@ def report_units(peers, part):
             yield {"group": g, "path": path, "at": page, "text": s}
 
 
+def markdown_units(peers, part):
+    for g, ss in json.load(open(f)).items() if os.path.exists(f := os.path.join(peers, "out", part, "markdown.json")) else ():
+        for path, line, s in ss:
+            yield {"group": g, "path": path, "at": line, "text": s}
+
+
 def short(text, n=20, more=" …"):
     w = text.split()
     return " ".join(w[:n]) + (more if len(w) > n else "")
@@ -528,9 +674,9 @@ TEXTS = [
     {"id": "comment", "noun": "comment", "run": COPIED, "units": comment_units,
      "course": lambda peers, known: known["gists"],
      "said": lambda m: f"'{m['text']}' at {m['path']}:{m['at']}", "nowhere": "no course material",
-     "sign": lambda b, m, other: {"path": m["path"], "start": m["at"], "end": m["at"],
+     "sign": lambda b, m, other: {"path": m["path"], "start": m["at"], "end": m.get("end", m["at"]),
                                   "note": f"the same comment, {m['how']}, as {b}'s",
-                                  "other": {"group": b, **other, "path": m["other"]["path"], "start": m["other"]["at"], "end": m["other"]["at"]}},
+                                  "other": {"group": b, **other, "path": m["other"]["path"], "start": m["other"]["at"], "end": m["other"].get("end", m["other"]["at"])}},
      "ask": lambda m: f"the comment '{m['text']}'"},
     {"id": "report", "noun": "report sentence", "run": RUN, "units": report_units,
      "course": lambda peers, known: json.load(open(f)) if os.path.exists(f := os.path.join(peers, "out", "course.json")) else [],
@@ -539,6 +685,13 @@ TEXTS = [
                                   "note": f"the same sentence, {m['how']}, as in {b}'s report",
                                   "said": {"group": b, **other, "path": m["other"]["path"], "page": m["other"]["at"], "quote": short(m["other"]["text"], 12, "")}},
      "ask": lambda m: f"the sentence '{short(m['text'], 12)}' in the report"},
+    {"id": "markdown", "noun": "markdown sentence", "run": RUN, "units": markdown_units,
+     "course": lambda peers, known: json.load(open(f)) if os.path.exists(f := os.path.join(peers, "out", "course.json")) else [],
+     "said": lambda m: f"'{short(m['text'], 12)}' at {m['path']}:{m['at']}", "nowhere": "no course material",
+     "sign": lambda b, m, other: {"path": m["path"], "start": m["at"], "end": m["at"],
+                                  "note": f"the same sentence, {m['how']}, as in {b}'s {m['other']['path'].rsplit('/', 1)[-1]}",
+                                  "other": {"group": b, **other, "path": m["other"]["path"], "start": m["other"]["at"], "end": m["other"]["at"]}},
+     "ask": lambda m: f"the sentence '{short(m['text'], 12)}' in {m['path'].rsplit('/', 1)[-1]}"},
 ]
 # Words with more than this share of the pieces are too common to look for others by.
 FREQUENT = 0.01
@@ -562,7 +715,7 @@ def echoes(peers, parts, refs, known):
         joined = " ".join(course).lower()
         units = [dict(u, part=i) for i, p in enumerate(parts) for u in kind["units"](peers, p) if not u["group"].startswith("test-")]
         units = [u for u in units if u["text"].lower().rstrip(".,;:") not in joined] + [{"group": None, "text": c} for c in course]
-        taught = set().union(*(runs(c, kind["run"]) for c in course))
+        taught = runs(joined, kind["run"])   # all of it in a row: course comments go on over lines too
         for u in units:
             u["words"], u["runs"] = keywords(u["text"]), runs(u["text"], kind["run"]) - taught
         df = Counter(w for u in units for w in u["words"])
@@ -601,8 +754,8 @@ def echoes(peers, parts, refs, known):
                 continue
             told |= {mine, theirs}
             out.setdefault(parts[u["part"]], {}).setdefault(u["group"], {}).setdefault(v["group"], []).append(
-                {"kind": kind["id"], "how": how, "same": same, "text": u["text"], "path": u["path"], "at": u["at"],
-                 "other": {"part": parts[v["part"]], "path": v["path"], "at": v["at"], "text": v["text"]}})
+                {"kind": kind["id"], "how": how, "same": same, "text": u["text"], "path": u["path"], "at": u["at"], "end": u.get("end", u["at"]),
+                 "other": {"part": parts[v["part"]], "path": v["path"], "at": v["at"], "end": v.get("end", v["at"]), "text": v["text"]}})
     ECHOES[key] = out
     return out
 
@@ -728,7 +881,8 @@ def usage(peers, evalroot, parts, part, group, commits, refs, against, known):
     if shown:
         out["evidence"] = [shown.get(r, []) for r in reasons]   # one list per reason
     n = len({m["group"] for ks in copied.values() for m in ks})
-    texts = " and ".join(f"{kind['noun']}s" for kind in TEXTS if copied.get(kind["id"]))
+    texts = [f"{kind['noun']}s" for kind in TEXTS if copied.get(kind["id"])]
+    texts = ", ".join(texts[:-1]) + " and " + texts[-1] if len(texts) > 1 else "".join(texts)
     out["summary"] = {"copied": f"{texts[0].upper() + texts[1:]} the same word for word as in {n} {against['other'].format('s' * (n != 1))}." if texts else "",
                       "close": f"Their code is unusually close to {against['others']}'" + (", comments in the same places." if flagged else "."),
                       "some": f"Their code is somewhat closer to {against['others']}' than most.",
@@ -759,7 +913,8 @@ def write(peers, evalroot, parts, dirs, only=()):
         elif p in commits and not g.startswith("test-"):
             undelivered[p].append(g)
     given = markdown_given(evalroot, dirs)
-    for part in parts:
+    for i, part in enumerate(parts):
+        prev = parts[i - 1] if i and parts[i - 1].rsplit("_", 1)[0] == part.rsplit("_", 1)[0] else None
         # Groups whose repository has no commit: the Evaluate page says "Not delivered".
         with open(os.path.join(evalroot, part, "undelivered.json"), "w") as fh:
             fh.write(json.dumps({"groups": sorted(undelivered[part])}, indent=1) + "\n")
@@ -776,19 +931,24 @@ def write(peers, evalroot, parts, dirs, only=()):
             for against in AGAINST if refs else AGAINST[:1]:
                 u[against["aspect"]] = usage(peers, evalroot, parts, part, group, commits, refs, against, known)
             u.pop("markdown", None)
-            if md := markdown(os.path.join(repos, commits[part][group]["repo"]), commits[part][group]["commit"], given, common):
+            c, pc = commits[part][group], prev and commits[prev].get(group)
+            before = set(blobs(os.path.join(repos, pc["repo"]), pc["commit"]).values()) if pc else set()
+            repo = os.path.join(repos, c["repo"])
+            if md := markdown(repo, c["commit"], own_markdown(repo, c["commit"], before, given), common):
                 u["markdown"] = md
             with open(path, "w") as fh:
                 fh.write(json.dumps(d, indent=1, ensure_ascii=False) + "\n")
             print(part, f[:-5], *(f"{a}={u[a]['level']}" for a in ("peers", "reference", "markdown") if a in u))
 
 
-def reports(peers, evalroot, parts):
+def reports(peers, evalroot, parts, dirs=()):
     """Write each part's report sentences to PEERS/out/<part>/reports.json
     ({group: [[path, page, sentence]]}) and the course's (the statements, and
     the course's PDFs groups keep in their repositories) to PEERS/out/course.json.
     A group's report is the PDF its file in the evaluation repository names, or
-    else every PDF new in the part and in no other group's repository."""
+    else every PDF new in the part and in no other group's repository. Each part's
+    markdown sentences (own_markdown, and the AI solutions') go to
+    PEERS/out/<part>/markdown.json, and the course's markdown to course.json."""
     repos = os.path.join(peers, "repos")
     course, guides = [], {}
     folder = os.path.join(evalroot, "statements")
@@ -796,9 +956,19 @@ def reports(peers, evalroot, parts):
         if f.endswith(".pdf"):
             course += [t for _, t in sentences(open(os.path.join(folder, f), "rb").read())]
     coursepdf = lambda q: any(re.search(x, q, re.I) for x in COURSE_PDFS)
+    given = markdown_given(evalroot, dirs)
+    for f in given.values():
+        course += [t for _, t in md_sentences(open(f, errors="replace").read())]
+    refs = {}
+    for n, d in references(evalroot).items():
+        for root, _, files in os.walk(d):
+            for f in files:
+                if f.lower().endswith(MARKDOWN):
+                    refs.setdefault(n, []).extend([os.path.relpath(os.path.join(root, f), d), line, t]
+                                                  for line, t in md_sentences(open(os.path.join(root, f), errors="replace").read()))
     for i, part in enumerate(parts):
         prev = parts[i - 1] if i and parts[i - 1].rsplit("_", 1)[0] == part.rsplit("_", 1)[0] else None
-        found = {}
+        found, md = {}, {}
         for r in sorted(os.listdir(repos)):
             g, _, p = r.partition("-")
             repo = os.path.join(repos, r)
@@ -807,8 +977,9 @@ def reports(peers, evalroot, parts):
             before = set()
             if prev and (pc := graded(evalroot, prev, g, prepo := os.path.join(repos, f"{g}-{prev}"))):
                 before = set(blobs(prepo, pc).values())
+            md[g] = (repo, own_markdown(repo, c, before, given))
             f = os.path.join(evalroot, part, "groups", f"{g}.json")
-            named = json.load(open(f)).get("report", {}).get("path") if os.path.exists(f) else None
+            named = (json.load(open(f)).get("report") or {}).get("path") if os.path.exists(f) else None
             pdfs = {q: b for q, b in blobs(repo, c).items() if q.lower().endswith(".pdf")}
             for q, b in pdfs.items():
                 if coursepdf(q):
@@ -833,6 +1004,17 @@ def reports(peers, evalroot, parts):
         with open(os.path.join(peers, "out", part, "reports.json"), "w") as fh:
             json.dump(out, fh, ensure_ascii=False)
         print(f"{part}: {len(out)} reports", flush=True)
+        # Markdown as in COMMON groups' repositories was handed out some way we don't hold.
+        common = Counter(b for _, mine in md.values() for b in set(mine.values()))
+        out = dict(refs)
+        for g, (repo, mine) in md.items():
+            for q, b in sorted(mine.items()):
+                if common[b] < COMMON:
+                    text = subprocess.run(["git", "-C", repo, "cat-file", "blob", b], capture_output=True, check=True).stdout.decode(errors="replace")
+                    out.setdefault(g, []).extend([q, line, t] for line, t in md_sentences(text))
+        with open(os.path.join(peers, "out", part, "markdown.json"), "w") as fh:
+            json.dump(out, fh, ensure_ascii=False)
+        print(f"{part}: markdown of {len(out) - len(refs)} groups", flush=True)
     for b, repo in guides.items():
         data = subprocess.run(["git", "-C", repo, "cat-file", "blob", b], capture_output=True, check=True).stdout
         course += [t for _, t in sentences(data)]
@@ -855,7 +1037,7 @@ def main():
     peers, evalroot, *parts = [a for i, a in enumerate(args) if a not in VALUED + ("--write", "--reports") and (not i or args[i - 1] not in VALUED)]
     if "--write" in args:
         return write(peers, evalroot, parts, dirs, only)
-    reports(peers, evalroot, parts)
+    reports(peers, evalroot, parts, dirs)
     if "--reports" in args:
         return
     given = handed_out([os.path.join(evalroot, "base"), *dirs])
