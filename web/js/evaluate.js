@@ -138,7 +138,8 @@ function selectPart(name, { group = st.group, tab = st.tab } = {}) {
 const partLabel = (name) => name.match(/_part(\d+)$/) ? `Part ${name.match(/_part(\d+)$/)[1]}` : name;
 // The loaded parts in order (they arrive in any order while loading).
 const partNames = () => Object.keys(st.parts || {}).sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
-const groupsOfProject = () => [...new Set(Object.values(st.parts || {}).flatMap((a) => Object.keys(a.groups)))].sort();
+const groupsOfProject = () => [...new Set(Object.values(st.parts || {}).flatMap((a) => [...Object.keys(a.groups), ...a.undelivered]))].sort();
+const notDelivered = () => pill("Not delivered", "bad");
 
 // The parts as buttons, the current one pressed: on every tab that shows one part.
 function partSwitch() {
@@ -194,7 +195,7 @@ function renderTasks(body) {
   // One cell per part: its progress, and the button to grade (or view) it.
   const partCell = (n, part, mine) => {
     const a = st.parts[part], g = a.groups[n];
-    if (!g) return h("td", h("span.hint", "no findings"));
+    if (!g) return h("td", a.undelivered.includes(n) ? notDelivered() : h("span.hint", "no findings"));
     const p = E.progress(a, g), read = staffOf(g).report_read_by.includes(ctx.login);
     return h("td", h("div", h(mine ? "button.btn.small.go" : "button.btn.small", { type: "button", onclick: () => selectPart(part, { group: n, tab: "group" }) },
       `${mine ? "Grade" : "View"} ${partLabel(part)}`)), h("span.hint", `${p.judged}/${p.total} judged${read ? "" : " · report not read"}`), usageSum(g, true));
@@ -979,8 +980,10 @@ function renderSummary(body) {
   const names = groupsOfProject().sort((x, y) => mineToGrade(y) - mineToGrade(x));
   body.append(h("p.hint", "Each group's parts side by side: your overall comments and grade, and Claude's opinion of their AI use once you've opened Claude's findings for that part."));
   for (const n of names) {
-    const rows = parts.filter((p) => st.parts[p].groups[n]).map((p) => {
-      const a = st.parts[p], g = a.groups[n], staff = staffOf(g), u = g.data.ai?.usage;
+    const rows = parts.filter((p) => st.parts[p].groups[n] || st.parts[p].undelivered.includes(n)).map((p) => {
+      const a = st.parts[p], g = a.groups[n];
+      if (!g) return h("tr", h("th", partLabel(p)), h("td", { colspan: 3 }, notDelivered()));
+      const staff = staffOf(g), u = g.data.ai?.usage;
       const notes = (a.checklist.notes || []).filter((x) => staff.comments[x.id]);
       return h("tr",
         h("th", h("button.linkish", { type: "button", onclick: () => selectPart(p, { group: n, tab: "group" }) && scrollTo(0, 0) }, partLabel(p))),

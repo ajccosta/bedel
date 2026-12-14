@@ -47,8 +47,11 @@ common is how an AI tool words things: told as a hint. Text from the
 course material (base/, --handout, EVALROOT/statements/, and the PDFs groups keep
 in their repositories that --course-pdf names or COMMON groups hold the same)
 doesn't count.
-`ai.usage.reference` is the same against the AI solutions. --only writes just
-the groups whose names start with GROUP.
+`ai.usage.reference` is the same against the AI solutions. `ai.usage.markdown`
+is heavy AI use when they committed markdown files of their own (see MARKDOWN).
+Each part's undelivered.json lists the groups whose repository has no commit,
+which the page shows as not delivered. --only writes just the groups whose
+names start with GROUP.
 
 Hard deadlines make repositories read-only, so a repository's default branch is
 its graded commit unless the evaluation repository says otherwise.
@@ -106,6 +109,10 @@ SHOWN, KEPT = 4, 40
 SOLVED = "-solved"
 # Never anyone's own code.
 SKIP = ("node_modules/", "/target/", "/dist/", ".min.js", "/vendor/")
+# Markdown files a group wrote themselves are a heavy sign of AI (`ai.usage.markdown`):
+# AI tools leave notes, plans and summaries in .md. Not those the course handed out,
+# those as in COMMON groups' repositories, nor those a tool generates (MADE).
+MARKDOWN, MADE = (".md", ".markdown"), ("HELP.md",)
 
 
 def git(repo, *args):
@@ -147,6 +154,32 @@ def handed_out(dirs):
                 for f in files:
                     if f.endswith(tuple(s for l in LANGS for s in l["suffixes"])):
                         out.add(same(open(os.path.join(root, f), "rb").read()))
+    return out
+
+
+def markdown(repo, commit, given, common):
+    """`ai.usage.markdown` for one group's commit, or None when they wrote no markdown."""
+    mine = [p for p, b in blobs(repo, commit).items() if p.lower().endswith(MARKDOWN) and not any(s in "/" + p for s in SKIP)
+            and p.rsplit("/", 1)[-1] not in MADE and b not in given and common[b] < COMMON]
+    if not mine:
+        return None
+    n = len(mine)
+    return {"level": "heavy", "confidence": "high",
+            "summary": f"They committed {n} markdown file{'s' * (n != 1)} of their own, as AI tools leave.",
+            "reasons": [f"Markdown files in their repository, in no course material: {', '.join(sorted(mine)[:8])}"
+                        + (f" and {n - 8} more" if n > 8 else "") + "."],
+            "signs": [{"path": p, "note": "markdown file"} for p in sorted(mine)[:SHOWN]],
+            "ask": f"Who wrote {sorted(mine)[0].rsplit('/', 1)[-1]}, and with what tool?"}
+
+
+def markdown_given(evalroot, dirs):
+    """Blob ids of the markdown files in the course material (base/ and dirs)."""
+    out = set()
+    for d in [os.path.join(evalroot, "base"), *dirs]:
+        for root, sub, files in os.walk(d):
+            for f in files:
+                if f.lower().endswith(MARKDOWN):
+                    out.add(subprocess.run(["git", "hash-object", os.path.join(root, f)], capture_output=True, text=True, check=True).stdout.strip())
     return out
 
 
@@ -712,11 +745,20 @@ def write(peers, evalroot, parts, dirs, only=()):
     known = taught([os.path.join(evalroot, "base"), *dirs])
     # A reference's files are in the evaluation repository, under reference/<name>/.
     commits = {part: {n: {"repo": evalrepo, "commit": commit} for n in refs} for part in parts}
+    undelivered = {part: [] for part in parts}
     for r in os.listdir(repos):
         g, _, p = r.partition("-")
         if p in commits and (c := graded(evalroot, p, g, os.path.join(repos, r))):
             commits[p][g] = {"repo": r, "commit": c}
+        elif p in commits and not g.startswith("test-"):
+            undelivered[p].append(g)
+    given = markdown_given(evalroot, dirs)
     for part in parts:
+        # Groups whose repository has no commit: the Evaluate page says "Not delivered".
+        with open(os.path.join(evalroot, part, "undelivered.json"), "w") as fh:
+            fh.write(json.dumps({"groups": sorted(undelivered[part])}, indent=1) + "\n")
+        common = Counter(b for g, c in commits[part].items() if g not in refs
+                         for b in set(blobs(os.path.join(repos, c["repo"]), c["commit"]).values()))
         folder = os.path.join(evalroot, part, "groups")
         for f in sorted(os.listdir(folder)):
             group = f[:-5].removeprefix("test-")
@@ -727,9 +769,12 @@ def write(peers, evalroot, parts, dirs, only=()):
             u = d.setdefault("ai", {}).setdefault("usage", {})
             for against in AGAINST if refs else AGAINST[:1]:
                 u[against["aspect"]] = usage(peers, evalroot, parts, part, group, commits, refs, against, known)
+            u.pop("markdown", None)
+            if md := markdown(os.path.join(repos, commits[part][group]["repo"]), commits[part][group]["commit"], given, common):
+                u["markdown"] = md
             with open(path, "w") as fh:
                 fh.write(json.dumps(d, indent=1, ensure_ascii=False) + "\n")
-            print(part, f[:-5], *(f"{a}={u[a]['level']}" for a in ("peers", "reference") if a in u))
+            print(part, f[:-5], *(f"{a}={u[a]['level']}" for a in ("peers", "reference", "markdown") if a in u))
 
 
 def reports(peers, evalroot, parts):

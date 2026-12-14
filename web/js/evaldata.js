@@ -55,6 +55,7 @@ export const USAGE_ASPECTS = [
   { id: "implementation", label: "Implementation", levels: USAGE },
   { id: "evaluation", label: "Evaluation", levels: USAGE },
   { id: "report", label: "Report", levels: USAGE },
+  { id: "markdown", label: "Markdown files", levels: USAGE },
   { id: "peers", label: "Compared with other groups", levels: PEERS },
   { id: "reference", label: "Compared with AI solutions", levels: PEERS },
 ];
@@ -97,9 +98,9 @@ export function githubIO(gh, token, org, repo = EVAL_REPO) {
 // onStart(a) runs once the checklist is in, before any group; onGroup(a, group)
 // as each group's file arrives, so a page can show groups while the rest load.
 export async function loadAssignment(io, name, { onStart, onGroup } = {}) {
-  const [checklist, tags, review, claims, listing] = await Promise.all([
+  const [checklist, tags, review, claims, listing, undelivered] = await Promise.all([
     io.get(`${name}/checklist.json`), io.get(`${name}/tags.json`), io.get(`${name}/review.json`), io.get(claimsPath(name)),
-    io.list(`${name}/groups`),
+    io.list(`${name}/groups`), io.get(`${name}/undelivered.json`),
   ]);
   if (!checklist) throw new Error(`There is no ${name}/checklist.json in the evaluation repository.`);
   const files = listing.filter((f) => f.type === "file" && f.name.endsWith(".json"));
@@ -109,6 +110,8 @@ export async function loadAssignment(io, name, { onStart, onGroup } = {}) {
     review: review || { data: { flags: [], resolutions: {} }, sha: null },
     claims: claims || { data: { claims: {} }, sha: null },
     groups: {},   // {group: {data, sha}}
+    // Groups with no commit before the deadline (scripts/compare_groups.py --write).
+    undelivered: undelivered?.data.groups || [],
   };
   onStart?.(a);
   await Promise.all(files.map(async (f) => {
