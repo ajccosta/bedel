@@ -9,7 +9,7 @@ import { ctx } from "./state.js";
 import * as E from "./evaldata.js";
 import { loadPdf, showQuote } from "./pdfquote.js";
 
-const st = { io: null, asg: null, a: null, group: null, tab: "tasks", touched: null, pdf: {}, code: {}, frame: null };
+const st = { io: null, asg: null, a: null, group: null, tab: "tasks", touched: null, pdf: {}, code: {}, frame: null, debugAI: false };
 
 // A tiny element builder: h("div.card", {onclick}, child, "text", ...).
 function h(tag, attrs, ...kids) {
@@ -60,11 +60,34 @@ export async function openEvaluate() {
       type: "button", role: "tab", onclick: () => go(t.id),
     }, t.label)));
     $("evalReload").onclick = () => loadProject(E.claimScope(st.asg), st.asg);
+    debugToggle();
     await loadProject(projects[0]);
   } catch (e) {
     st.io = null;
     setStatus("evalStatus", e.message, "bad");
   }
+}
+
+// Debugging: Claude's findings shown everywhere (the items too, report read or not),
+// without recording that anyone saw them, and the project reloaded every minute so findings appear as they are pushed.
+// Remembered per browser.
+const DEBUG_KEY = "bedel-eval-debug-ai", DEBUG_EVERY = 60_000;
+function debugToggle() {
+  const box = $("evalDebugAI");
+  try { box.checked = localStorage.getItem(DEBUG_KEY) === "1"; } catch {}
+  const apply = () => {
+    st.debugAI = box.checked;
+    try { if (box.checked) localStorage.setItem(DEBUG_KEY, "1"); else localStorage.removeItem(DEBUG_KEY); } catch {}
+    clearInterval(st.debugTimer);
+    if (st.debugAI) st.debugTimer = setInterval(() => {
+      if (document.hidden || !st.asg || (st.touched && dirty())) return;
+      const y = scrollY;
+      loadProject(E.claimScope(st.asg), st.asg).then(() => scrollTo(0, y), () => {});
+    }, DEBUG_EVERY);
+    if (st.a) render();
+  };
+  box.onchange = apply;
+  apply();
 }
 
 const leaveOk = () => !(st.touched && dirty()) || confirm("You have unsaved changes for this group. Leave them?");
@@ -75,11 +98,29 @@ async function loadProject(scope, part) {
   setStatus("evalStatus", `Loading ${scope}…`);
   $("evalAsg").value = scope;
   const names = st.names.filter((n) => E.claimScope(n) === scope);
-  const loaded = await Promise.all(names.map((n) => E.loadAssignment(st.io, n)));
+  part = names.includes(part) ? part : names[0];
+  // A project not on screen yet fills in group by group; a reload swaps in at the end,
+  // so what is on screen doesn't flicker.
+  const live = !st.asg || E.claimScope(st.asg) !== scope;
+  const parts = {};
+  let drawing = null;
+  const redraw = () => drawing ||= setTimeout(() => {
+    drawing = null;
+    setStatus("evalStatus", `Loading ${scope}… ${groupsOfProject().length} groups so far.`);
+    if (st.tab !== "group") render();
+  }, 300);
+  if (live) { st.parts = parts; st.asg = null; st.a = null; }
+  const loaded = await Promise.all(names.map((n) => E.loadAssignment(st.io, n, {
+    onStart: (a) => {
+      parts[n] = a;
+      if (live && n === part) { st.asg = n; st.a = a; st.touched = fresh(); }
+    },
+    onGroup: async (a, g) => { if (live) redraw(); await loadStudents(a, g); if (live) redraw(); },
+  })));
+  clearTimeout(drawing);
   st.parts = Object.fromEntries(names.map((n, i) => [n, loaded[i]]));
-  await Promise.all(loaded.flatMap((a) => Object.keys(a.groups).map((g) => loadStudents(a, g))));
   st.touched = fresh();
-  selectPart(names.includes(part) ? part : names[0], { tab: st.tab });
+  selectPart(part, { tab: st.tab });
   setStatus("evalStatus", `${groupsOfProject().length} groups, ${names.length} parts.`, "ok");
 }
 
@@ -95,11 +136,13 @@ function selectPart(name, { group = st.group, tab = st.tab } = {}) {
   return true;
 }
 const partLabel = (name) => name.match(/_part(\d+)$/) ? `Part ${name.match(/_part(\d+)$/)[1]}` : name;
+// The loaded parts in order (they arrive in any order while loading).
+const partNames = () => Object.keys(st.parts || {}).sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
 const groupsOfProject = () => [...new Set(Object.values(st.parts || {}).flatMap((a) => Object.keys(a.groups)))].sort();
 
 // The parts as buttons, the current one pressed: on every tab that shows one part.
 function partSwitch() {
-  return h("div.row.eval-parts", Object.keys(st.parts).map((n) => h("button.btn.small", { type: "button", "aria-pressed": String(n === st.asg),
+  return h("div.row.eval-parts", partNames().map((n) => h("button.btn.small", { type: "button", "aria-pressed": String(n === st.asg),
     onclick: () => selectPart(n) && scrollTo(0, 0) }, partLabel(n))));
 }
 
@@ -147,7 +190,7 @@ function renderTasks(body) {
   const names = groupsOfProject();
   if (!names.length) return body.append(h("p.hint", "No group has findings yet. Claude writes them to groups/<group>.json (see AI.md)."));
   body.append(h("p.hint", `Claim a group before grading it. A claim covers every part of ${E.claimScope(st.asg)}, so one teacher grades the whole group; it is a commit in the evaluation repository, so the other teachers see it. Then read its report, then go through the items.`));
-  const parts = Object.keys(st.parts);
+  const parts = partNames();
   // One cell per part: its progress, and the button to grade (or view) it.
   const partCell = (n, part, mine) => {
     const a = st.parts[part], g = a.groups[n];
@@ -204,7 +247,7 @@ function staffOf(g) {
 function readReport(g) { return staffOf(g).report_read_by.includes(ctx.login); }
 // Claude's findings stay hidden from each teacher until they ask, at the end of
 // the group, so their own judgement comes first (staff.ai_seen records when).
-function seesAI(g) { return !!staffOf(g).ai_seen[ctx.login]; }
+function seesAI(g) { return st.debugAI || !!staffOf(g).ai_seen[ctx.login]; }
 
 function renderGroup(body) {
   const g = st.a.groups[st.group];
@@ -227,7 +270,7 @@ function renderGroup(body) {
 
   // Step 1: the report, with the teacher's own notes. Nothing else until it's read.
   body.append(reportCard(g, read));
-  if (!read) {
+  if (!read && !st.debugAI) {
     body.append(h("p", h("button.btn.primary", { type: "button", onclick: () => {
       staff.report_read_by = [...new Set([...staff.report_read_by, ctx.login])];
       if (canSave) save();
@@ -279,7 +322,9 @@ function claudeCard(g, canSave) {
   }
   const seen = staff.ai_seen[ctx.login];
   return h("div.card", { id: "claude-said" }, h("h3", "What Claude said"),
-    h("p.hint", `You opened these ${seen.at ? `on ${seen.at.slice(0, 16).replace("T", " ")} ` : ""}after judging ${seen.judged ?? "?"} of ${seen.of ?? items.length} items. Each item above now shows Claude's finding beside yours.`),
+    h("p.hint", seen
+      ? `You opened these ${seen.at ? `on ${seen.at.slice(0, 16).replace("T", " ")} ` : ""}after judging ${seen.judged ?? "?"} of ${seen.of ?? items.length} items. Each item above now shows Claude's finding beside yours.`
+      : `Shown by "Debugging: show Claude's findings"; the group's file does not record that you saw them.`),
     usageView(g),
     notesView(d.ai?.notes),
     d.ai?.unclaimed?.length ? h("details", h("summary", `Experiment code the report never mentions (${d.ai.unclaimed.length})`),
@@ -471,7 +516,7 @@ function saveRow(canSave) {
 }
 // The next assignment of the same project (project1_part1 → project1_part2), if any.
 function nextPart() {
-  const names = Object.keys(st.parts || {});
+  const names = partNames();
   return names.slice(names.indexOf(st.asg) + 1).find((n) => st.parts[n].groups[st.group]) || null;
 }
 
@@ -616,7 +661,10 @@ const SHOW = {
   },
 };
 
-// Computed checks: what needs no judgement, from the repository itself.
+// Computed checks: what needs no judgement, from the repository itself. A checklist
+// item opts in by naming one (evidence "check"), so a course uses only those that fit
+// it: unchanged, pages and commit_point suit any course; endpoints is one course's
+// (Azure Functions), kept as the example of adding your own as one more entry here.
 const CHECK_TYPES = {
   // Files the group should not have changed, compared with what they started from.
   async unchanged(d, c) {
@@ -927,7 +975,7 @@ const usageSum = (g, short = false, u = g.data.ai?.usage) => {
 };
 
 function renderSummary(body) {
-  const parts = Object.keys(st.parts);
+  const parts = partNames();
   const names = groupsOfProject().sort((x, y) => mineToGrade(y) - mineToGrade(x));
   body.append(h("p.hint", "Each group's parts side by side: your overall comments and grade, and Claude's opinion of their AI use once you've opened Claude's findings for that part."));
   for (const n of names) {

@@ -50,7 +50,7 @@ given that variant of the statement (`variants` names its PDF).
 | `config`  | the same, for Terraform and settings                           |
 | `results` | the report's words, then their raw results files, then scripts |
 | `report`  | the report's words only                                        |
-| `check`   | worked out by the page from the repository (`check.type`: `unchanged`, `endpoints` (`root`, `prefix`), `pages`, `commit_point`); students aren't asked |
+| `check`   | worked out by the page from the repository; students aren't asked. `check.type` is one of `unchanged` (`paths`: files they shouldn't change), `pages` (`max`: the report's page limit), `commit_point` (the commit the report names exists), or a course's own: `endpoints` (`root`, `prefix`) checks Azure Functions routes and shows how to add one (an entry in `CHECK_TYPES`, web/js/evaluate.js). No item has to use any |
 
 `base` is what the group started from, in order: `{"path": "base/…"}` is a folder
 here (the handouts), `{"part": "project1_part1"}` the group's own graded commit of

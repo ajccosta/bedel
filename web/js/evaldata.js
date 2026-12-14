@@ -94,25 +94,31 @@ export function githubIO(gh, token, org, repo = EVAL_REPO) {
 }
 
 // Everything the page shows for one assignment.
-export async function loadAssignment(io, name) {
+// onStart(a) runs once the checklist is in, before any group; onGroup(a, group)
+// as each group's file arrives, so a page can show groups while the rest load.
+export async function loadAssignment(io, name, { onStart, onGroup } = {}) {
   const [checklist, tags, review, claims, listing] = await Promise.all([
     io.get(`${name}/checklist.json`), io.get(`${name}/tags.json`), io.get(`${name}/review.json`), io.get(claimsPath(name)),
     io.list(`${name}/groups`),
   ]);
   if (!checklist) throw new Error(`There is no ${name}/checklist.json in the evaluation repository.`);
   const files = listing.filter((f) => f.type === "file" && f.name.endsWith(".json"));
-  const groups = {};
-  await Promise.all(files.map(async (f) => {
-    const g = await io.get(f.path);
-    if (g) groups[f.name.slice(0, -5)] = g;
-  }));
-  return {
+  const a = {
     name, checklist: checklist.data,
     tags: tags || { data: { tags: [] }, sha: null },
     review: review || { data: { flags: [], resolutions: {} }, sha: null },
     claims: claims || { data: { claims: {} }, sha: null },
-    groups,   // {group: {data, sha}}
+    groups: {},   // {group: {data, sha}}
   };
+  onStart?.(a);
+  await Promise.all(files.map(async (f) => {
+    const g = await io.get(f.path);
+    if (!g) return;
+    const group = f.name.slice(0, -5);
+    a.groups[group] = g;
+    await onGroup?.(a, group);
+  }));
+  return a;
 }
 
 export async function listAssignments(io) {
