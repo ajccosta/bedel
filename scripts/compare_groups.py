@@ -42,9 +42,9 @@ code the statement dictates is alike in everyone's. The exception is comments:
 when most of a group's comments in the alike code sit at the same places as
 the other side's (in other words or the same), that is a red flag whatever the
 rank. Text another submission has too is copying (`copied`): comments anywhere
-in what they wrote, and the report's sentences, word for word (or reworded twice
-with one group), however many groups have them (see COPIED). A shorter phrase in
-common is how an AI tool words things: told as a hint. Text from the
+in what they wrote, and the report's sentences, several pieces shared with one
+group or one long one word for word, however many groups have them (see RUN).
+Fewer, or a shorter phrase in common, is how an AI tool words things: a hint. Text from the
 course material (base/, --handout, EVALROOT/statements/, and the PDFs groups keep
 in their repositories that --course-pdf names or COMMON groups hold the same)
 doesn't count.
@@ -86,18 +86,22 @@ NEAREST, CLOSE, SOME, FLOOR = 3, 0.10, 0.25, 0.15
 # PLACED of them, and at least PLACED_SHARE of the fewer side's, is a red flag
 # (code from the same generator comments the same spots, in other words).
 PLACED, PLACED_SHARE = 5, 0.6
-# A comment of at least COPIED words, or a report sentence of SENTENCE words,
-# that another submission has too, in no course material, is copying, however
-# many groups have it: word for word (runs of COPIED, or RUN, words the same over
-# COVERED of the shorter one, or LONG words), or, TWICE with one group, reworded
-# (ALIKE of their weight in the words they share, a rarer word weighing more,
-# KEYWORDS of them at least). A shorter run in common ("partly word for word"),
-# or one reworded piece, is how the same AI tool words things: a hint, told.
-COPIED = 6
-SENTENCE, RUN = 8, 8
+# A comment or a report sentence of at least RUN words that another submission
+# has too, in no course material, may be copied: word for word (runs of RUN words
+# the same over COVERED of either one, or LONG words the same in a row; runs
+# scattered over a longer piece don't add up), or reworded (ALIKE of their weight
+# in the words they share, a rarer word weighing more, KEYWORDS of them at least).
+# A group copied from another (both ways: the copy may be either's) when they share
+# SEVERAL such pieces, or LONG words in a row over them (the longest run of each).
+# Fewer is how the same AI tool words things, a hint told as worded alike, as is a
+# shorter run in common ("partly word for word"), or a piece COMMON groups have
+# (the statement put through an AI tool, as a rule: handed out, as a file would be).
+# Titles, references, links and figures (NOISE) are the same in every report and
+# never compared.
+RUN = 8
 ALIKE, KEYWORDS = 0.8, 5
 COVERED = 0.8
-TWICE, LONG = 2, 15
+SEVERAL, LONG = 3, 25
 # Words that say nothing on their own, never compared.
 STOP = frozenset("a an the of to in on for and or is are be it its this that with by as at from if not no "
                  "we our you your can will was were has have do does so but then than into only one all any "
@@ -207,7 +211,7 @@ def md_lines(text):
 
 
 def md_sentences(text):
-    """(line, sentence) of a markdown file's prose, SENTENCE words or more: a
+    """(line, sentence) of a markdown file's prose, RUN words or more: a
     paragraph's lines joined (a list item, heading, quote or table row is one of
     its own), code blocks left out."""
     paras, cur = [], None
@@ -229,7 +233,7 @@ def md_sentences(text):
             o = text.index(piece, start)
             start = o + len(piece)
             s = piece.strip()
-            if len(s.split()) >= SENTENCE and len(re.findall(r"[A-Za-z]{2,}", s)) >= SENTENCE:
+            if len(s.split()) >= RUN and len(re.findall(r"[A-Za-z]{2,}", s)) >= RUN:
                 yield max(i for k, i in at if k <= o), s
 
 
@@ -599,11 +603,26 @@ def runs(text, n):
 
 
 def covered(text, shared):
-    """How many of a text's words are inside these runs of it, and what share."""
+    """What share of a text's words are inside these runs of it, and the most of
+    them in a row: runs scattered over a long text are phrases, not a copy."""
     w = re.findall(r"[a-z0-9]+", text.lower())
     n = len(next(iter(shared)).split())
     inside = {i + k for i in range(len(w) - n + 1) if " ".join(w[i:i + n]) in shared for k in range(n)}
-    return len(inside), len(inside) / len(w)
+    row = most = 0
+    for i in range(len(w)):
+        row = row + 1 if i in inside else 0
+        most = max(most, row)
+    return len(inside) / len(w), most
+
+
+# Text that is the same in every report whoever wrote it: a link, a reference, a
+# title line (most words capitalised, no full stop), prices and other figures.
+NOISE = [
+    lambda t: re.search(r"https?://|www\.|\w\.(com|org|io|net|pt)\b", t),
+    lambda t: re.match(r"\s*(\[\d+\]|references\b|bibliography\b|refer[eê]ncias\b)", t, re.I),
+    lambda t: not re.search(r"[.!?]\s*$", t) and (ws := re.findall(r"[^\W\d_]{3,}", t)) and sum(w[0].isupper() for w in ws) >= 0.6 * len(ws),
+    lambda t: len(re.findall(r"\d[\d.,]*|[$€£%]|\b(usd|eur)\b", t, re.I)) >= 0.2 * len(t.split()),
+]
 
 
 def comment_blocks(lines):
@@ -627,7 +646,7 @@ def comment_blocks(lines):
 
 def comment_units(peers, part):
     """The comments of a part's submissions worth comparing (comment_blocks):
-    COPIED words or more, not code commented out."""
+    RUN words or more, not code commented out."""
     for lang in LANGS:
         f = os.path.join(peers, "out", part, lang["id"], "result.jplag")
         if not os.path.exists(f):
@@ -637,17 +656,17 @@ def comment_units(peers, part):
                 if n.startswith("files/") and not n.endswith("/"):
                     g, path = n.split("/", 2)[1:]
                     for i, e, c in comment_blocks(z.read(n).decode(errors="replace").splitlines()):
-                        if len(c.split()) >= COPIED and not TRIVIAL.match(c):
+                        if len(c.split()) >= RUN and not TRIVIAL.match(c):
                             yield {"group": g, "path": path, "at": i, "end": e, "text": c, "lang": lang}
 
 
 def sentences(data):
-    """(page, sentence) of a PDF's prose: SENTENCE words or more."""
+    """(page, sentence) of a PDF's prose: RUN words or more."""
     import fitz  # PyMuPDF, only for reports
     for p, page in enumerate(fitz.open(stream=data, filetype="pdf"), 1):
         t = re.sub(r"\s+", " ", re.sub(r"-\n(?=[a-z])", "", page.get_text()))
         for s in re.split(r"(?<=[.!?:;])\s+(?=[A-Z0-9(])|[•▪●]", t):
-            if len(s.split()) >= SENTENCE and len(re.findall(r"[A-Za-z]{2,}", s)) >= SENTENCE:
+            if len(s.split()) >= RUN and len(re.findall(r"[A-Za-z]{2,}", s)) >= RUN:
                 yield p, s.strip()
 
 
@@ -674,7 +693,7 @@ def short(text, n=20, more=" …"):
 # word for word is made of. `said` names a piece of theirs, `nowhere` the course
 # material it isn't in; `sign` and `ask` say a match with another group (b).
 TEXTS = [
-    {"id": "comment", "noun": "comment", "run": COPIED, "units": comment_units,
+    {"id": "comment", "noun": "comment", "run": RUN, "units": comment_units,
      "course": lambda peers, known: known["blocks"],
      "said": lambda m: f"'{m['text']}' at {m['path']}:{m['at']}", "nowhere": "no course material",
      "sign": lambda b, m, other: {"path": m["path"], "start": m["at"], "end": m.get("end", m["at"]),
@@ -717,7 +736,8 @@ def echoes(peers, parts, refs, known):
         course = [c for c in kind["course"](peers, known)]
         joined = " ".join(course).lower()
         units = [dict(u, part=i) for i, p in enumerate(parts) for u in kind["units"](peers, p) if not u["group"].startswith("test-")]
-        units = [u for u in units if u["text"].lower().rstrip(".,;:") not in joined] + [{"group": None, "text": c} for c in course]
+        units = [u for u in units if u["text"].lower().rstrip(".,;:") not in joined and not any(f(u["text"]) for f in NOISE)] \
+            + [{"group": None, "text": c} for c in course]
         taught = runs(joined, kind["run"])   # all of it in a row: course comments go on over lines too
         for u in units:
             u["words"], u["runs"] = keywords(u["text"]), runs(u["text"], kind["run"]) - taught
@@ -736,11 +756,11 @@ def echoes(peers, parts, refs, known):
                 v = units[j]
                 if v["group"] == u["group"]:
                     continue
-                if (shared := u["runs"] & v["runs"]) and (max(covered(u["text"], shared)[1], covered(v["text"], shared)[1]) >= COVERED
-                                                          or covered(u["text"], shared)[0] >= LONG):
-                    pairs[k, j] = "word for word", covered(u["text"], shared)[0]
+                if (shared := u["runs"] & v["runs"]) and ((c := covered(u["text"], shared))[0] >= COVERED
+                                                          or covered(v["text"], shared)[0] >= COVERED or c[1] >= LONG):
+                    pairs[k, j] = "word for word", c[1]
                 elif shared:
-                    pairs[k, j] = "partly word for word", covered(u["text"], shared)[0]
+                    pairs[k, j] = "partly word for word", c[1]
                 elif n >= 2 and len(both := u["words"] & v["words"]) >= KEYWORDS and \
                         sum(weight[w] for w in both) >= ALIKE * sum(weight[w] for w in u["words"] | v["words"]):
                     pairs[k, j] = "reworded", 0
@@ -757,7 +777,8 @@ def echoes(peers, parts, refs, known):
                 continue
             told |= {mine, theirs}
             out.setdefault(parts[u["part"]], {}).setdefault(u["group"], {}).setdefault(v["group"], []).append(
-                {"kind": kind["id"], "how": how, "same": same, "text": u["text"], "path": u["path"], "at": u["at"], "end": u.get("end", u["at"]),
+                {"kind": kind["id"], "how": how, "same": same, "text": u["text"],
+                 "groups": len({g for g in holders[k] | holders.get(j, set()) if g not in refs}), "path": u["path"], "at": u["at"], "end": u.get("end", u["at"]),
                  "other": {"part": parts[v["part"]], "path": v["path"], "at": v["at"], "end": v.get("end", v["at"]), "text": v["text"]}})
     ECHOES[key] = out
     return out
@@ -850,14 +871,15 @@ def usage(peers, evalroot, parts, part, group, commits, refs, against, known):
     for b, ms in echoes(peers, parts, refs, known).get(part, {}).get(group, {}).items():
         if (b in refs) == against["among"]:
             continue
-        # Copied: word for word, or reworded TWICE with one group. The rest is only worded
-        # alike, a hint of the same AI tool, told after the rest.
-        twice = sum(m["how"] == "reworded" for m in ms) >= TWICE
+        # Copied: SEVERAL pieces word for word or reworded with one group, or LONG words
+        # in a row in them, of those fewer than COMMON groups have. The rest is only worded alike, a hint of the same AI tool, told after the rest.
+        strong = [m for m in ms if m["how"] in ("word for word", "reworded") and m["groups"] < COMMON]
+        several = len(strong) >= SEVERAL or sum(m["same"] for m in strong if m["how"] == "word for word") >= LONG
         for kind in TEXTS:
             ks = there(refs, b, [dict(m, group=b, other=dict(m["other"])) for m in ms
                                  if m["kind"] == kind["id"] and b in commits[m["other"]["part"]]])
             for m in ks:
-                bad = m["how"] == "word for word" or m["how"] == "reworded" and twice
+                bad = several and any((m["path"], m["at"]) == (k["path"], k["at"]) for k in strong)
                 (copied if bad else alike).setdefault(kind["id"], []).append(m)
                 if bad and sum(k["group"] == b for k in copied[kind["id"]]) <= SHOWN // 2:
                     signs.insert(0, kind["sign"](b, m, commits[m["other"]["part"]][b]))
