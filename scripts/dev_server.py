@@ -63,8 +63,9 @@ def commit_of(clone, ref):
     return None
 
 
-def from_clone(clones, method, path, body):
-    """(status, body) for a call a local clone answers, or None to ask GitHub."""
+def from_clone(clones, method, path, body, raw=False):
+    """(status, body) for a call a local clone answers, or None to ask GitHub. `raw`:
+    the caller asked for a file's bytes (Accept: application/vnd.github.raw), not JSON."""
     m = re.match(r"/repos/[^/]+/([^/]+)/(contents|git/trees|git/blobs)/?([^?]*)\??(.*)", path)
     if not m or m[1] not in clones:
         return None
@@ -109,6 +110,8 @@ def from_clone(clones, method, path, body):
             return 200, [entry(f"{rest}/{p}".lstrip("/"), "dir" if t == "tree" else "file", sha)
                          for line in git(clone, "ls-tree", f"{c}:{rest}" if rest else c).decode().splitlines()
                          for meta, p in [line.split("\t", 1)] for _, t, sha in [meta.split()]]
+        if raw:
+            return 200, data
         sha = git(clone, "rev-parse", f"{c}:{rest}").decode().strip()
         return 200, {**entry(rest, "file", sha), "encoding": "base64", "content": base64.b64encode(data).decode()}
     f = os.path.join(clone, rest)
@@ -117,6 +120,8 @@ def from_clone(clones, method, path, body):
                      for n in sorted(os.listdir(f)) if n != ".git"]
     if not os.path.isfile(f):
         return 404, {"message": "Not Found"}
+    if raw:
+        return 200, open(f, "rb").read()
     sha = git(clone, "hash-object", f).decode().strip()
     return 200, {**entry(rest, "file", sha), "encoding": "base64", "content": base64.b64encode(open(f, "rb").read()).decode()}
 
@@ -169,9 +174,11 @@ def main():
             pass
 
         def reply(self, status, body):
-            body = json.dumps(body).encode()
+            # bytes: a file asked for raw; anything else is JSON.
+            ctype = "application/octet-stream" if isinstance(body, bytes) else "application/json"
+            body = body if isinstance(body, bytes) else json.dumps(body).encode()
             self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -180,7 +187,8 @@ def main():
             if not self.path.startswith("/gh/"):
                 return self.send_error(404)
             n = int(self.headers.get("Content-Length") or 0)
-            if (got := from_clone(clones, self.command, self.path[3:], self.rfile.read(n) if n and self.command == "PUT" else None)) is not None:
+            if (got := from_clone(clones, self.command, self.path[3:], self.rfile.read(n) if n and self.command == "PUT" else None,
+                                    "raw" in self.headers.get("Accept", ""))) is not None:
                 print(f"{self.command} {self.path[3:]} -> local")
                 return self.reply(*got)
             if out["of"] and (got := stand_in(self.command, self.path[3:], login)) is not None:
