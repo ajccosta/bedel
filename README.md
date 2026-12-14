@@ -32,6 +32,11 @@ timetable: he lets you in, and he locks the door when time is up.
   marked late in GitHub itself, and every push is archived to a private repo,
   so a force-push doesn't erase when something happened.
 - **Reports.** Who pushed what before which deadline, as a table or CSV.
+- **Evaluation, item by item.** Teachers check each group's work against a
+  checklist of what the statement asks, with Claude's findings to confirm, the
+  students' own answers, shared deduction tags, closeness to other groups' code
+  (JPlag) and an opinion on AI use, hidden until asked for. See *Evaluating* in
+  the [staff guide](scripts/README.md).
 - **Clean teardown.** One command removes test groups, repos and invitations
   after a dry run.
 
