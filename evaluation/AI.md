@@ -92,7 +92,9 @@ at all is not normal for students**, and points to AI.
   course's PDFs in groups' repositories), however many groups have them: a phrase in many groups is as bad.
   `compare_groups.py` makes it level `copied` with a reason starting "Copied:".
   Say so plainly in the verdict (implementation for comments, report for
-  sentences) and name the other groups. A shorter phrase in common, or one
+  sentences) and name the other groups. Copying goes both ways: what two groups
+  share says nothing of who wrote it first, so write "shared with g05", never
+  "copied from g05" or "took it from g05"; the other group's file says the same. A shorter phrase in common, or one
   reworded piece, is how an AI tool words things: a reason starting "Worded
   alike:", a sign of AI use, not of copying.
 - **Finished code arriving at once**: a whole part in one commit with no fix
