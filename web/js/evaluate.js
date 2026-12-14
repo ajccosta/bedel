@@ -10,7 +10,7 @@ import * as E from "./evaldata.js";
 import { loadPdf, showQuote } from "./pdfquote.js";
 import { kept, drop } from "./store.js";
 
-const st = { io: null, asg: null, a: null, group: null, tab: "tasks", touched: null, pdf: {}, code: {}, frame: null, debugAI: false };
+const st = { io: null, asg: null, a: null, group: null, tab: "tasks", touched: null, pdf: {}, code: {}, frame: null, debugAI: false, opened: new Map() };
 
 // A tiny element builder: h("div.card", {onclick}, child, "text", ...).
 function h(tag, attrs, ...kids) {
@@ -61,6 +61,7 @@ export async function openEvaluate() {
       type: "button", role: "tab", onclick: () => go(t.id),
     }, t.label)));
     $("evalReload").onclick = () => loadProject(E.claimScope(st.asg), st.asg, { reload: true });
+    $("evalBody").addEventListener("toggle", remember, true);
     debugToggle();
     await loadProject(projects[0]);
   } catch (e) {
@@ -70,21 +71,15 @@ export async function openEvaluate() {
 }
 
 // Debugging: Claude's findings shown everywhere (the items too, report read or not),
-// without recording that anyone saw them, and the project reloaded every minute so findings appear as they are pushed.
-// Remembered per browser.
-const DEBUG_KEY = "bedel-eval-debug-ai", DEBUG_EVERY = 60_000;
+// without recording that anyone saw them. Remembered per browser. New findings show
+// on Reload: the page never reloads on its own.
+const DEBUG_KEY = "bedel-eval-debug-ai";
 function debugToggle() {
   const box = $("evalDebugAI");
   try { box.checked = localStorage.getItem(DEBUG_KEY) === "1"; } catch {}
   const apply = () => {
     st.debugAI = box.checked;
     try { if (box.checked) localStorage.setItem(DEBUG_KEY, "1"); else localStorage.removeItem(DEBUG_KEY); } catch {}
-    clearInterval(st.debugTimer);
-    if (st.debugAI) st.debugTimer = setInterval(() => {
-      if (document.hidden || !st.asg || (st.touched && dirty())) return;
-      const y = scrollY;
-      loadProject(E.claimScope(st.asg), st.asg).then(() => scrollTo(0, y), () => {});
-    }, DEBUG_EVERY);
     if (st.a) render();
   };
   box.onchange = apply;
@@ -94,7 +89,7 @@ function debugToggle() {
 const leaveOk = () => !(st.touched && dirty()) || confirm("You have unsaved changes for this group. Leave them?");
 
 // Every part of a project, loaded together: claims cover them all.
-// `fresh`: ask GitHub again for what this browser keeps (the students' answers).
+// `reload`: ask GitHub again for what this browser keeps (the students' answers).
 async function loadProject(scope, part, { reload = false } = {}) {
   if (!leaveOk()) { $("evalAsg").value = E.claimScope(st.asg); return; }
   st.io.refresh();
@@ -187,6 +182,34 @@ function render() {
   const tab = TABS.find((t) => t.id === st.tab);
   if (st.tab !== "tasks" && !tab.project) body.append(partSwitch());
   tab.render(body);
+  restoreDetails();
+}
+
+// Every <details> on the tab (cards, "Show details", pointers…) stays open or shut as the
+// grader left it when the tab is drawn again (a tag, a save, a reload draw it again):
+// known by part, group, tab and its summaries from the tab down (a `data-key`, or the
+// summary's first piece of text), with a count for twins.
+function detailsKeys() {
+  const root = $("evalBody"), seen = new Map(), out = new Map();
+  for (const d of root.querySelectorAll("details")) {
+    const path = [];
+    for (let x = d; x && x !== root; x = x.parentElement) {
+      if (x.tagName === "DETAILS") path.unshift(x.dataset.key || x.querySelector(":scope > summary")?.firstChild?.textContent.trim() || "");
+    }
+    const k = `${st.asg}:${st.group}:${st.tab}:${path.join(" › ")}`, n = seen.get(k) || 0;
+    seen.set(k, n + 1);
+    out.set(d, `${k}#${n}`);
+  }
+  return out;
+}
+function restoreDetails() {
+  for (const [d, k] of detailsKeys()) if (st.opened.has(k) && d.open !== st.opened.get(k)) d.open = st.opened.get(k);
+}
+function remember(e) {
+  if (e.target.tagName !== "DETAILS") return;
+  st.opened.set(detailsKeys().get(e.target), e.target.open);
+  // What it just made (lazy, fold) may hold details the grader had open.
+  if (e.target.open) setTimeout(restoreDetails);
 }
 
 // ---------- tasks: claim a group, so no one else grades it ----------
@@ -269,11 +292,11 @@ function renderGroup(body) {
     !c ? h("button.btn.small.primary", { type: "button", onclick: () => claim(st.group, true) }, "Claim it") : null));
 
   const rp = d.report || {};
-  body.append(h("div.card.eval-head",
+  body.append(fold("head", `Repository: ${d.repo}`, () => h("div.eval-head",
     h("p", h("a", { href: `https://github.com/${ctx.org}/${d.repo}/tree/${d.commit}`, target: "_blank", rel: "noopener" }, d.repo),
       " at ", h("code", (d.commit || "?").slice(0, 7)), ` (${d.commit_date || "?"}, ${d.commit_rule || ""})`),
     rp.commit_point ? h("p", "The report states commit ", h("code", rp.commit_point), " ",
-      rp.commit_point_found ? pill("exists", "ok") : pill("not in the repo", "bad")) : null));
+      rp.commit_point_found ? pill("exists", "ok") : pill("not in the repo", "bad")) : null)));
 
   // Step 1: the report, with the teacher's own notes. Nothing else until it's read.
   body.append(reportCard(g, read));
@@ -289,7 +312,7 @@ function renderGroup(body) {
   }
 
   // Step 2: the items, each with its evidence.
-  body.append(h("div.card",
+  body.append(fold("students", ["Students' answer ", g.students ? pill("answered", "ok") : pill("not answered", "warn")], () =>
     h("p", "Students: ", g.students
       ? [h("a", { href: g.students.url, target: "_blank", rel: "noopener" }, "their answer"), ` by ${g.students.by}, ${g.students.at.slice(0, 10)}`,
         g.students.count > 1 ? ` (latest of ${g.students.count})` : "",
@@ -316,7 +339,7 @@ function claudeCard(g, canSave) {
   const d = g.data, staff = staffOf(g);
   const items = st.a.checklist.items, judged = items.filter((i) => staff.items[i.id]?.verdict).length;
   if (!seesAI(g)) {
-    return h("div.card", h("h3", "What Claude said"),
+    return fold("claude", "What Claude said", () => [
       h("p.hint", `Claude's finding for each item, and its opinion of how much of this part AI wrote, are hidden until you ask, so they don't steer your judgement. You've judged ${judged} of ${items.length} items. Once shown they stay shown for you, and the group's file records when you opened them.`),
       h("button.btn", { type: "button", onclick: () => {
         if (judged < items.length && !confirm(`You've judged ${judged} of ${items.length} items. Show Claude's findings anyway?`)) return;
@@ -325,7 +348,7 @@ function claudeCard(g, canSave) {
         if (canSave) save();
         render();
         setTimeout(() => $("claude-said")?.scrollIntoView());
-      } }, "Show what Claude said"));
+      } }, "Show what Claude said")]);
   }
   const seen = staff.ai_seen[ctx.login];
   return h("div.card", { id: "claude-said" }, h("h3", "What Claude said"),
@@ -353,13 +376,39 @@ const SIGNS = [
   { has: "commit", show: (g, s) => h("p", h("a", { href: `https://github.com/${ctx.org}/${g.data.repo}/commit/${s.commit}`, target: "_blank", rel: "noopener" },
     h("code", s.commit.slice(0, 7))), s.note ? ` — ${s.note}` : "") },
 ];
-// A piece of theirs over the other group's (a comment's line in both repositories), or null.
-const pair = (g, s) => s.other && h("div.eval-pair", pointer(g.data, s, true),
-  h("p.hint", `${s.other.group}:`), pointer(s.other, s.other, true, false));
+// A piece of theirs beside the other group's (a copied comment, a markdown sentence), or
+// null: each side's lines around it, the piece marked, in two columns.
+const AROUND = 4;
+function pair(g, s) {
+  if (!s.other) return null;
+  const col = (d, p, who) => {
+    const body = h("pre.eval-snippet", "Loading…"), end = p.end || p.start;
+    fileAt(d.repo, d.commit, p.path).then((text) => {
+      if (text == null) throw new Error("not in the repository at this commit");
+      const lines = text.split("\n"), lo = Math.max(1, p.start - AROUND), hi = Math.min(lines.length, end + AROUND), w = String(hi).length;
+      body.replaceChildren(...lines.slice(lo - 1, hi).map((t, i) =>
+        h(`span${lo + i >= p.start && lo + i <= end ? ".eval-mark" : ""}`, `${String(lo + i).padStart(w)}  ${t}\n`)));
+    }).catch((e) => { body.textContent = `Couldn't read it: ${e.message}`; });
+    return h("div", h("p.hint", `${who} `, h("a", { href: blob(d.repo, d.commit, p.path, p.start, end), target: "_blank", rel: "noopener" }, h("code", `${p.path}:${p.start}`))), body);
+  };
+  return h("div.eval-pair", s.note ? h("p.hint", s.note) : null,
+    h("div.eval-pair-cols", col(g.data, s, "Theirs:"), col(s.other, s.other, `${s.other.group}:`)));
+}
 // A <details> whose content is made (and fetched) the first time it opens.
 function lazy(label, make) {
   const det = h("details", h("summary", label));
   det.addEventListener("toggle", () => { if (det.open && det.children.length === 1) det.append(...make()); });
+  return det;
+}
+// A card folded to one line (`head`) until opened, its content made the first time;
+// whether it's open is kept by `key` (restoreDetails).
+function fold(key, head, make, { open = false } = {}) {
+  const det = h("details.card.fold", h("summary", head));
+  det.dataset.key = key;
+  const fill = () => { if (det.open && det.children.length === 1) det.append(...[make()].flat().filter(Boolean)); };
+  det.open = open;
+  fill();
+  det.addEventListener("toggle", fill);
   return det;
 }
 const usagePill = ({ levels }, a) => {
@@ -549,6 +598,7 @@ function reportCard(g, read) {
     others.map(([who, t]) => h("details", h("summary", `${who}'s notes`), h("p.sub", t))));
   const view = h("div.eval-pdf");
   if (!rp.path) view.append(pill("No report found", "bad"));
+  else if (!PDF.test(rp.path)) view.append(...otherReport(d));
   else {
     view.append(h("p.hint", "Loading the report…"));
     reportUrl(d).then((url) => {
@@ -560,10 +610,29 @@ function reportCard(g, read) {
   return read ? h("details.card", { open: true }, h("summary", "Report and notes"), inner) : h("div.card", h("h3", "Read the report"), inner);
 }
 
+// A report that isn't a PDF: text (markdown, LaTeX) shown as it is; anything else (.docx) linked.
+const PDF = /\.pdf$/i, TEXT_REPORT = /\.(md|markdown|tex|txt)$/i;
+function otherReport(d) {
+  const rp = d.report, link = h("p.hint", h("a", { href: blob(d.repo, d.commit, rp.path), target: "_blank", rel: "noopener" }, rp.path), " on GitHub");
+  if (!TEXT_REPORT.test(rp.path)) return [h("p", pill(`The report is a .${rp.path.split(".").pop()} file, which can't be shown here: open it on GitHub.`, "warn")), link];
+  const pre = h("pre.eval-report-text", "Loading the report…");
+  fileAt(d.repo, d.commit, rp.path).then((t) => { pre.textContent = t ?? "Not in the repository at this commit."; })
+    .catch((e) => { pre.textContent = `Couldn't load it: ${e.message}`; });
+  return [pre, link];
+}
+
+const isPdf = (b) => new TextDecoder().decode(new Uint8Array(b, 0, Math.min(1024, b.byteLength))).includes("%PDF-");
 function reportBytes(d) {
-  const key = `${d.repo}@${d.commit}:${d.report.path}`;
-  st.pdf[key] ||= keptIf(d.commit, `pdf:${key}`, () => ghRaw(ctx.token, `/repos/${ctx.org}/${d.repo}/contents/${encodeURI(d.report.path)}?ref=${d.commit}`))
-    .then((b) => b.slice(0));   // a copy: pdf.js takes the one it's given
+  const key = `${d.repo}@${d.commit}:${d.report.path}`, kk = `${ctx.org}/pdf:${key}`;
+  const get = () => keptIf(d.commit, `pdf:${key}`, () => ghRaw(ctx.token, `/repos/${ctx.org}/${d.repo}/contents/${encodeURI(d.report.path)}?ref=${d.commit}`));
+  // What was kept may not be a PDF (an older dev server answered with JSON): dropped and asked for again.
+  st.pdf[key] ||= get().then(async (b) => {
+    if (isPdf(b)) return b;
+    await drop(kk);
+    if (isPdf(b = await get())) return b;
+    drop(kk);
+    throw new Error(`${d.report.path} isn't a PDF`);
+  }).then((b) => b.slice(0));   // a copy: pdf.js takes the one it's given
   return st.pdf[key];
 }
 function reportDoc(d) {
@@ -597,44 +666,49 @@ function itemCard(g, item) {
   };
   renderVerdictPill();
 
-  const card = h("div.card.eval-item", { id: `item-${item.id}` },
-    h("div.eval-item-head", h("strong", item.text), " ", h(`span.eval-kind.${item.kind}`, item.kind), " ", h("span.eval-ev", (EVIDENCE[item.evidence] || EVIDENCE.code).label), " ", h("span.hint", `${item.variant ? `${item.variant} variant · ` : ""}${item.optional ? "optional · " : ""}statement p. ${item.statement?.page ?? "?"}`), " ", vp),
-    item.statement?.quote ? h("blockquote.sub", `“${item.statement.quote}”`) : null);
-
-  // The evidence, by the item's kind of evidence (EVIDENCE): shown, not just pointed at.
-  const ev = EVIDENCE[item.evidence] || EVIDENCE.code;
-  card.append(h("p.hint.eval-ask", ev.ask));
-  const evidence = h("div.eval-evidence");
-  for (const part of ev.show) evidence.append(...SHOW[part](g, item, ai));
-  if (!evidence.children.length) evidence.append(h("p.hint", ev.empty));
-  card.append(evidence);
-
-  const facts = h("div.row.eval-facts");
-  if (item.kind !== "report" && !item.optional) {
-    facts.append(h("span", "Students: ", said?.answer
-      ? pill(said.answer, { Done: "ok", Partly: "warn", "Not done": "bad" }[said.answer])
-      : h("span.hint", "no answer")));
-  }
+  const head = h("span.eval-item-head", h("strong", item.text), " ", h(`span.eval-kind.${item.kind}`, item.kind), " ", h("span.eval-ev", (EVIDENCE[item.evidence] || EVIDENCE.code).label), " ", h("span.hint", `${item.variant ? `${item.variant} variant · ` : ""}${item.optional ? "optional · " : ""}statement p. ${item.statement?.page ?? "?"}`), " ", vp);
   const seen = seesAI(g);
-  if (seen && ai?.status) {
-    const s = E.STATUS[ai.status] || { label: ai.status, kind: "" };
-    facts.append(h("span", "Claude: ", pill(`${s.mark || ""} ${s.label}`, s.kind), ai.confidence ? h("span.hint", ` ${ai.confidence} confidence`) : null, " ", ai.summary || ""));
-  }
-  if (seen && ai?.omission) facts.append(h("span.hint", ai.omission.reasonable ? "No code, and that's reasonable: " : "No code, and there should be: ", ai.omission.why));
-  card.append(facts);
-
-  // The staff's own judgement.
   const ap = h("span");
   const agreePill = () => {
     const a = E.agrees(g, item.id);
     ap.replaceChildren(a === null || !seen ? "" : a ? pill("same as Claude", "ok") : pill("differs from Claude", "warn"));
   };
   agreePill();
-  card.append(h("div.row.eval-staff",
-    verdictButtons(mine.verdict, (v) => set("verdict", v)),
-    ap,
-    tagPicker(g, item.id)),
-  h("textarea.wide", { rows: 1, placeholder: "Note (why)", value: mine.note || "", oninput: (e) => set("note", e.target.value) }));
+
+  // Folded under its head: the rest is made (and the report's pages fetched) when opened.
+  const card = fold(`item:${item.id}`, head, () => {
+    const out = [item.statement?.quote ? h("blockquote.sub", `“${item.statement.quote}”`) : null];
+    // The evidence, by the item's kind of evidence (EVIDENCE): shown, not just pointed at.
+    const ev = EVIDENCE[item.evidence] || EVIDENCE.code;
+    out.push(h("p.hint.eval-ask", ev.ask));
+    const evidence = h("div.eval-evidence");
+    for (const part of ev.show) evidence.append(...SHOW[part](g, item, ai));
+    if (!evidence.children.length) evidence.append(h("p.hint", ev.empty));
+    out.push(evidence);
+
+    const facts = h("div.row.eval-facts");
+    if (item.kind !== "report" && !item.optional) {
+      facts.append(h("span", "Students: ", said?.answer
+        ? pill(said.answer, { Done: "ok", Partly: "warn", "Not done": "bad" }[said.answer])
+        : h("span.hint", "no answer")));
+    }
+    if (seen && ai?.status) {
+      const s = E.STATUS[ai.status] || { label: ai.status, kind: "" };
+      facts.append(h("span", "Claude: ", pill(`${s.mark || ""} ${s.label}`, s.kind), ai.confidence ? h("span.hint", ` ${ai.confidence} confidence`) : null, " ", ai.summary || ""));
+    }
+    if (seen && ai?.omission) facts.append(h("span.hint", ai.omission.reasonable ? "No code, and that's reasonable: " : "No code, and there should be: ", ai.omission.why));
+    out.push(facts);
+
+    // The staff's own judgement.
+    out.push(h("div.row.eval-staff",
+      verdictButtons(mine.verdict, (v) => set("verdict", v)),
+      ap,
+      tagPicker(g, item.id)),
+    h("textarea.wide", { rows: 1, placeholder: "Note (why)", value: mine.note || "", oninput: (e) => set("note", e.target.value) }));
+    return out;
+  });
+  card.id = `item-${item.id}`;
+  card.classList.add("eval-item");
   return card;
 }
 
@@ -655,6 +729,7 @@ const SHOW = {
     const page = h("div.eval-page");
     const toggle = h("button.linkish", { type: "button", title: "Show this page here", onclick: () => {
       if (page.firstChild) return page.replaceChildren();
+      if (!PDF.test(g.data.report?.path || "")) return page.replaceChildren(h("p.hint", "The report isn't a PDF, so its pages can't be shown: find the quote in it, above."));
       // The note is rewritten in place: moving the view would lose its scroll.
       const note = h("p.hint", "Loading…"), view = h("div");
       page.replaceChildren(note, view);
