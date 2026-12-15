@@ -323,6 +323,8 @@ label.inline { display: inline; }
 .eval-flags li.ok { border-color: var(--ok); opacity: .75; }
 .eval-report { display: grid; grid-template-columns: minmax(0, 3fr) minmax(14rem, 1fr); gap: .8rem; margin-top: .5rem; }
 .eval-pdf iframe { width: 100%; height: 80vh; border: 1px solid var(--line); }
+.pdfq-doc { height: 80vh; overflow: auto; border: 1px solid var(--line); padding: 12px; background: var(--line); }
+.pdfq-slot { margin: 0 auto 12px; background: #fff; }
 .eval-notes-col { display: flex; flex-direction: column; gap: .4rem; }
 .eval-notes { width: 100%; min-height: 60vh; font: inherit; }
 .eval-evidence { margin: .4rem 0; }

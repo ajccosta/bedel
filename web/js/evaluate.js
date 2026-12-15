@@ -7,10 +7,10 @@ import { $, setStatus } from "./dom.js";
 import { gh, ghRaw } from "./github.js";
 import { ctx } from "./state.js";
 import * as E from "./evaldata.js";
-import { loadPdf, showQuote } from "./pdfquote.js";
+import { loadPdf, showQuote, showDoc } from "./pdfquote.js";
 import { kept, drop } from "./store.js";
 
-const st = { io: null, asg: null, a: null, group: null, tab: "tasks", touched: null, pdf: {}, code: {}, frame: null, debugAI: false, opened: new Map() };
+const st = { io: null, asg: null, a: null, group: null, tab: "tasks", touched: null, pdf: {}, code: {}, debugAI: false, opened: new Map() };
 
 // A tiny element builder: h("div.card", {onclick}, child, "text", ...).
 function h(tag, attrs, ...kids) {
@@ -177,7 +177,6 @@ function render() {
   }
   const body = $("evalBody");
   body.replaceChildren();
-  st.frame = null;
   if (!st.a) return;
   const tab = TABS.find((t) => t.id === st.tab);
   if (st.tab !== "tasks" && !tab.project) body.append(partSwitch());
@@ -601,9 +600,10 @@ function reportCard(g, read) {
   else if (!PDF.test(rp.path)) view.append(...otherReport(d));
   else {
     view.append(h("p.hint", "Loading the report…"));
-    reportUrl(d).then((url) => {
-      st.frame = h("iframe", { src: url, title: "Report" });
-      view.replaceChildren(st.frame, h("p.hint", h("a", { href: blob(d.repo, d.commit, rp.path), target: "_blank", rel: "noopener" }, rp.path), " on GitHub"));
+    const pages = h("div");
+    reportDoc(d).then((doc) => {
+      view.replaceChildren(pages, h("p.hint", h("a", { href: blob(d.repo, d.commit, rp.path), target: "_blank", rel: "noopener" }, rp.path), " on GitHub"));
+      return showDoc(pages, doc);
     }).catch((e) => view.replaceChildren(pill(`Couldn't load ${rp.path}: ${e.message}`, "bad")));
   }
   const inner = h("div.eval-report", view, side);
